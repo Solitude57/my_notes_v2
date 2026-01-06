@@ -199,6 +199,18 @@
                 </div>
             </div>
         </div>
+
+        <div id="image-viewer" class="modal-overlay hidden image-viewer-overlay" role="dialog" aria-modal="true" aria-label="View image">
+            <div class="image-viewer-content">
+                <button id="close-image-viewer-btn" class="btn-icon image-viewer-close" type="button" aria-label="Close">&times;</button>
+                <img id="viewer-image" src="" alt="View image" draggable="false">
+                <div class="image-viewer-toolbar" role="toolbar" aria-label="Image zoom">
+                    <button id="viewer-zoom-out-btn" class="image-viewer-tool-btn" type="button" aria-label="Zoom out">-</button>
+                    <button id="viewer-zoom-reset-btn" class="image-viewer-tool-btn image-viewer-zoom-label" type="button" aria-label="Reset zoom">100%</button>
+                    <button id="viewer-zoom-in-btn" class="image-viewer-tool-btn" type="button" aria-label="Zoom in">+</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script type="module" src="scripts/app.js"></script>

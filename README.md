@@ -47,6 +47,21 @@ Supabase Dashboard → **Authentication** → **Providers** → 启用 **Email**
 
 如果你不想邮箱验证（测试阶段），可以在 **Authentication** → **Settings** 里关闭/调低相关限制（按你的业务需求设置）。
 
+> 如果注册后登录提示“邮箱未验证”，可以在登录弹窗里点“重发验证邮件”。
+
+### 3.1)（可选）开启 GitHub 登录（免输邮箱）
+
+1. Supabase Dashboard → **Authentication** → **Providers** → 启用 **GitHub**
+2. 在 GitHub 创建 OAuth App：
+   - Authorization callback URL：`https://<你的 project-ref>.supabase.co/auth/v1/callback`
+3. 把 GitHub 的 Client ID / Client Secret 填回 Supabase
+4. Supabase Dashboard → **Authentication** → **URL Configuration**：
+   - Site URL：填你的 GitHub Pages 地址
+   - Redirect URLs：添加
+     - `http://localhost:8000`
+     - `https://<你的用户名>.github.io/<仓库名>/`
+
+
 ### 4) 填写前端配置
 
 编辑：
@@ -76,6 +91,22 @@ Supabase Dashboard → **Authentication** → **URL Configuration**：
    - Branch：`main` / Folder：`/ (root)`
 3. 等待部署完成后访问：
    - `https://<你的用户名>.github.io/<仓库名>/`
+
+
+## 后台查看所有笔记
+
+直接在 Supabase Dashboard 查看：
+
+- **Table Editor** → `public.notes`（表名：`notes`）
+- 或在 **SQL Editor** 执行：
+
+```sql
+select *
+from public.notes
+order by updated_at desc;
+```
+
+> 注意：不要把 Supabase 的 `service_role` key 放到前端或提交到 GitHub（它是管理员密钥）。
 
 ## 数据在哪里
 

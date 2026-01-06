@@ -14,6 +14,17 @@ const IMAGE_QUALITY = 0.85;
 const MAX_TAGS = 8;
 const MAX_TAG_LENGTH = 16;
 
+const VIEWER_MIN_SCALE = 1;
+const VIEWER_MAX_SCALE = 5;
+const VIEWER_ZOOM_STEP = 1.25;
+
+const LAST_EMAIL_STORAGE_KEY = 'inspire-notes:last-email';
+
+function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+}
+
+
 function isSupabaseConfigured() {
     return (
         typeof SUPABASE_URL === 'string' &&
@@ -161,6 +172,15 @@ class NotesApp {
         this.authMode = 'login';
         this.hasWarnedConfig = false;
 
+        this.viewerScale = VIEWER_MIN_SCALE;
+        this.viewerTranslateX = 0;
+        this.viewerTranslateY = 0;
+        this.viewerPointers = new Map();
+        this.viewerPan = { active: false, pointerId: null, startX: 0, startY: 0, startTx: 0, startTy: 0 };
+        this.viewerPinch = { active: false, startDistance: 0, startScale: VIEWER_MIN_SCALE };
+        this.bodyOverflowBeforeViewer = '';
+
+
         this.cacheDom();
         this.bindEvents();
         this.bootstrap();
@@ -216,6 +236,14 @@ class NotesApp {
         this.uploadPlaceholder = document.querySelector('.upload-placeholder');
 
         this.toastContainer = document.getElementById('toast-container');
+
+        this.imageViewer = document.getElementById('image-viewer');
+        this.viewerImage = document.getElementById('viewer-image');
+        this.closeImageViewerBtn = document.getElementById('close-image-viewer-btn');
+
+        this.zoomOutBtn = document.getElementById('viewer-zoom-out-btn');
+        this.zoomResetBtn = document.getElementById('viewer-zoom-reset-btn');
+        this.zoomInBtn = document.getElementById('viewer-zoom-in-btn');
 
         this.authModal = document.getElementById('auth-modal');
         this.authModalTitle = document.getElementById('auth-modal-title');
@@ -290,11 +318,53 @@ class NotesApp {
             if (e.target === this.modal) this.closeNoteModal();
         });
 
+        if (this.closeImageViewerBtn) {
+            this.closeImageViewerBtn.addEventListener('click', () => this.closeImageViewer());
+        }
+
+        if (this.imageViewer) {
+            this.imageViewer.addEventListener('click', (e) => {
+                if (e.target === this.imageViewer) this.closeImageViewer();
+            });
+
+            this.imageViewer.addEventListener(
+                'wheel',
+                (e) => {
+                    if (this.imageViewer.classList.contains('hidden')) return;
+                    e.preventDefault();
+                    const factor = e.deltaY < 0 ? VIEWER_ZOOM_STEP : 1 / VIEWER_ZOOM_STEP;
+                    this.setViewerScale(this.viewerScale * factor, { keepTranslate: true });
+                },
+                { passive: false }
+            );
+        }
+
+        if (this.zoomOutBtn) this.zoomOutBtn.addEventListener('click', () => this.zoomViewerOut());
+        if (this.zoomResetBtn) this.zoomResetBtn.addEventListener('click', () => this.resetViewerZoom());
+        if (this.zoomInBtn) this.zoomInBtn.addEventListener('click', () => this.zoomViewerIn());
+
+        if (this.viewerImage) {
+            this.viewerImage.addEventListener('dblclick', (e) => {
+                e.preventDefault();
+                this.toggleViewerZoom();
+            });
+
+            this.viewerImage.addEventListener('pointerdown', (e) => this.onViewerPointerDown(e));
+            this.viewerImage.addEventListener('pointermove', (e) => this.onViewerPointerMove(e));
+            this.viewerImage.addEventListener('pointerup', (e) => this.onViewerPointerUp(e));
+            this.viewerImage.addEventListener('pointercancel', (e) => this.onViewerPointerUp(e));
+        }
+
         this.saveBtn.addEventListener('click', () => this.saveFromModal());
         this.deleteBtn.addEventListener('click', () => this.deleteCurrentNote());
 
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') {
+                if (this.imageViewer && !this.imageViewer.classList.contains('hidden')) {
+                    this.closeImageViewer();
+                    return;
+                }
+
                 if (!this.modal.classList.contains('hidden')) this.closeNoteModal();
                 if (!this.authModal.classList.contains('hidden')) this.closeAuthModal();
             }
@@ -347,6 +417,12 @@ class NotesApp {
             e.stopPropagation();
             if (this.isNoteModalReadOnly()) return;
             this.clearImage();
+        });
+
+        this.previewImg.addEventListener('click', (e) => {
+            if (!this.previewImg.src) return;
+            e.stopPropagation();
+            this.openImageViewer(this.previewImg.src);
         });
 
         this.colorButtons.forEach((btn) => {
@@ -469,6 +545,13 @@ class NotesApp {
         this.setAuthMessage('');
         this.setResendConfirmVisible(false);
 
+        try {
+            const lastEmail = normalizeString(localStorage.getItem(LAST_EMAIL_STORAGE_KEY));
+            if (lastEmail && this.authEmailInput && !this.authEmailInput.value) {
+                this.authEmailInput.value = lastEmail;
+            }
+        } catch {}
+
         setTimeout(() => {
             (isLogin ? this.authEmailInput : this.authNameInput).focus();
         }, 0);
@@ -518,7 +601,12 @@ class NotesApp {
         this.resendConfirmBtn.disabled = true;
 
         try {
-            const { error } = await this.supabase.auth.resend({ type: 'signup', email });
+            const emailRedirectTo = window.location.origin + window.location.pathname;
+            const { error } = await this.supabase.auth.resend({
+                type: 'signup',
+                email,
+                options: { emailRedirectTo }
+            });
             if (error) {
                 this.setAuthMessage(error.message, 'error');
                 return;
@@ -576,9 +664,21 @@ class NotesApp {
             if (this.authMode === 'login') {
                 const { error } = await this.supabase.auth.signInWithPassword({ email, password });
                 if (error) {
-                    this.setAuthMessage(error.message, 'error');
+                    const message = normalizeString(error.message);
+                    const unconfirmed = /email\s+not\s+confirmed/i.test(message) || /not\s+confirmed/i.test(message);
+                    if (unconfirmed) {
+                        this.setAuthMessage('邮箱未验证，请先检查邮箱验证邮件，或点击“重发验证邮件”。', 'error');
+                        this.setResendConfirmVisible(true);
+                    } else {
+                        this.setResendConfirmVisible(false);
+                        this.setAuthMessage(error.message, 'error');
+                    }
                     return;
                 }
+
+                try {
+                    localStorage.setItem(LAST_EMAIL_STORAGE_KEY, email);
+                } catch {}
 
                 this.setAuthMessage('登录成功', 'success');
                 this.showToast('欢迎回来', 'success');
@@ -587,12 +687,14 @@ class NotesApp {
             }
 
             const displayName = normalizeString(this.authNameInput.value);
+            const emailRedirectTo = window.location.origin + window.location.pathname;
 
-            const { error } = await this.supabase.auth.signUp({
+            const { data, error } = await this.supabase.auth.signUp({
                 email,
                 password,
                 options: {
-                    data: { display_name: displayName }
+                    data: { display_name: displayName },
+                    emailRedirectTo
                 }
             });
 
@@ -601,7 +703,19 @@ class NotesApp {
                 return;
             }
 
+            try {
+                localStorage.setItem(LAST_EMAIL_STORAGE_KEY, email);
+            } catch {}
+
+            if (data?.session) {
+                this.setAuthMessage('注册并登录成功', 'success');
+                this.showToast('欢迎加入', 'success');
+                this.closeAuthModal();
+                return;
+            }
+
             this.setAuthMessage('注册成功！如果开启了邮箱验证，请到邮箱完成确认后再登录。', 'success');
+            this.setResendConfirmVisible(true);
             this.showToast('注册成功', 'success');
         } finally {
             this.authSubmitBtn.disabled = false;
@@ -796,6 +910,12 @@ class NotesApp {
                 <div class="note-tag" style="background: ${escapeHtml(note.color || DEFAULT_COLOR)}"></div>
             `;
 
+            const cardImage = card.querySelector('.note-image');
+            cardImage?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.openImageViewer(note.image);
+            });
+
             if (owned) {
                 const deleteBtn = card.querySelector('.delete-btn');
                 deleteBtn?.addEventListener('click', (e) => {
@@ -954,6 +1074,209 @@ class NotesApp {
 
         this.setNoteModalReadOnly(false);
         this.deleteBtn.classList.add('hidden');
+    }
+
+    applyViewerTransform() {
+        if (!this.viewerImage) return;
+
+        this.viewerImage.style.transform = `translate(${this.viewerTranslateX}px, ${this.viewerTranslateY}px) scale(${this.viewerScale})`;
+
+        if (this.zoomResetBtn) {
+            this.zoomResetBtn.textContent = `${Math.round(this.viewerScale * 100)}%`;
+        }
+
+        if (this.zoomOutBtn) {
+            this.zoomOutBtn.disabled = this.viewerScale <= VIEWER_MIN_SCALE + 0.001;
+        }
+
+        if (this.zoomInBtn) {
+            this.zoomInBtn.disabled = this.viewerScale >= VIEWER_MAX_SCALE - 0.001;
+        }
+
+        if (this.imageViewer) {
+            this.imageViewer.classList.toggle('image-viewer-zoomed', this.viewerScale > VIEWER_MIN_SCALE + 0.001);
+        }
+    }
+
+    setViewerDragging(active) {
+        if (!this.imageViewer) return;
+        this.imageViewer.classList.toggle('image-viewer-dragging', active);
+    }
+
+    clearViewerGestures() {
+        this.viewerPointers.clear();
+        this.viewerPan.active = false;
+        this.viewerPan.pointerId = null;
+        this.viewerPinch.active = false;
+        this.setViewerDragging(false);
+    }
+
+    setViewerScale(nextScale, options = {}) {
+        const keepTranslate = Boolean(options.keepTranslate);
+        const clamped = clamp(nextScale, VIEWER_MIN_SCALE, VIEWER_MAX_SCALE);
+
+        const wasZoomed = this.viewerScale > VIEWER_MIN_SCALE + 0.001;
+        const willBeZoomed = clamped > VIEWER_MIN_SCALE + 0.001;
+
+        this.viewerScale = clamped;
+
+        if (!willBeZoomed) {
+            this.viewerTranslateX = 0;
+            this.viewerTranslateY = 0;
+            this.setViewerDragging(false);
+        } else if (!keepTranslate && !wasZoomed) {
+            this.viewerTranslateX = 0;
+            this.viewerTranslateY = 0;
+        }
+
+        this.applyViewerTransform();
+    }
+
+    zoomViewerIn() {
+        this.setViewerScale(this.viewerScale * VIEWER_ZOOM_STEP, { keepTranslate: true });
+    }
+
+    zoomViewerOut() {
+        this.setViewerScale(this.viewerScale / VIEWER_ZOOM_STEP, { keepTranslate: true });
+    }
+
+    resetViewerZoom() {
+        this.viewerScale = VIEWER_MIN_SCALE;
+        this.viewerTranslateX = 0;
+        this.viewerTranslateY = 0;
+        this.applyViewerTransform();
+        this.setViewerDragging(false);
+    }
+
+    toggleViewerZoom() {
+        if (this.viewerScale <= VIEWER_MIN_SCALE + 0.001) {
+            this.setViewerScale(2, { keepTranslate: false });
+        } else {
+            this.resetViewerZoom();
+        }
+    }
+
+    onViewerPointerDown(e) {
+        if (!this.viewerImage) return;
+        if (!this.imageViewer || this.imageViewer.classList.contains('hidden')) return;
+
+        this.viewerImage.setPointerCapture(e.pointerId);
+        this.viewerPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (this.viewerPointers.size === 2) {
+            this.viewerPinch.active = true;
+            this.viewerPinch.startDistance = this.getViewerPointerDistance();
+            this.viewerPinch.startScale = this.viewerScale;
+            this.viewerPan.active = false;
+            this.viewerPan.pointerId = null;
+            this.setViewerDragging(false);
+            return;
+        }
+
+        if (this.viewerPointers.size === 1 && this.viewerScale > VIEWER_MIN_SCALE + 0.001) {
+            this.viewerPan.active = true;
+            this.viewerPan.pointerId = e.pointerId;
+            this.viewerPan.startX = e.clientX;
+            this.viewerPan.startY = e.clientY;
+            this.viewerPan.startTx = this.viewerTranslateX;
+            this.viewerPan.startTy = this.viewerTranslateY;
+            this.setViewerDragging(true);
+        }
+    }
+
+    onViewerPointerMove(e) {
+        if (!this.viewerPointers.has(e.pointerId)) return;
+        this.viewerPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (this.viewerPointers.size === 2 && this.viewerPinch.active) {
+            e.preventDefault();
+            const dist = this.getViewerPointerDistance();
+            if (this.viewerPinch.startDistance > 0) {
+                const nextScale = this.viewerPinch.startScale * (dist / this.viewerPinch.startDistance);
+                this.setViewerScale(nextScale, { keepTranslate: true });
+            }
+            return;
+        }
+
+        if (
+            this.viewerPan.active &&
+            this.viewerPan.pointerId === e.pointerId &&
+            this.viewerScale > VIEWER_MIN_SCALE + 0.001
+        ) {
+            e.preventDefault();
+            const dx = e.clientX - this.viewerPan.startX;
+            const dy = e.clientY - this.viewerPan.startY;
+            this.viewerTranslateX = this.viewerPan.startTx + dx;
+            this.viewerTranslateY = this.viewerPan.startTy + dy;
+            this.applyViewerTransform();
+        }
+    }
+
+    onViewerPointerUp(e) {
+        if (!this.viewerPointers.has(e.pointerId)) return;
+
+        this.viewerPointers.delete(e.pointerId);
+
+        try {
+            this.viewerImage?.releasePointerCapture(e.pointerId);
+        } catch {}
+
+        if (this.viewerPointers.size < 2) {
+            this.viewerPinch.active = false;
+        }
+
+        if (this.viewerPan.pointerId === e.pointerId) {
+            this.viewerPan.active = false;
+            this.viewerPan.pointerId = null;
+            this.setViewerDragging(false);
+        }
+
+        if (this.viewerPointers.size === 1 && this.viewerScale > VIEWER_MIN_SCALE + 0.001) {
+            const [pointerId, point] = this.viewerPointers.entries().next().value;
+            this.viewerPan.active = true;
+            this.viewerPan.pointerId = pointerId;
+            this.viewerPan.startX = point.x;
+            this.viewerPan.startY = point.y;
+            this.viewerPan.startTx = this.viewerTranslateX;
+            this.viewerPan.startTy = this.viewerTranslateY;
+            this.setViewerDragging(true);
+        }
+    }
+
+    getViewerPointerDistance() {
+        if (this.viewerPointers.size !== 2) return 0;
+        const points = Array.from(this.viewerPointers.values());
+        const a = points[0];
+        const b = points[1];
+        return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    openImageViewer(src) {
+        const url = normalizeString(src);
+        if (!url) return;
+        if (!this.imageViewer || !this.viewerImage) return;
+
+        this.viewerImage.src = url;
+        this.resetViewerZoom();
+        this.clearViewerGestures();
+
+        this.bodyOverflowBeforeViewer = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+
+        this.imageViewer.classList.remove('hidden');
+    }
+
+    closeImageViewer() {
+        if (!this.imageViewer || !this.viewerImage) return;
+
+        this.imageViewer.classList.add('hidden');
+        this.viewerImage.src = '';
+
+        this.resetViewerZoom();
+        this.clearViewerGestures();
+
+        document.body.style.overflow = this.bodyOverflowBeforeViewer || '';
+        this.bodyOverflowBeforeViewer = '';
     }
 
     async saveFromModal() {
