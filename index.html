@@ -38,6 +38,7 @@
                     <button id="profile-btn" class="btn-secondary user-chip" type="button" aria-label="当前用户">
                         <span class="user-name-prefix">你好，</span><span id="user-name">-</span>
                     </button>
+                    <button id="login-history-btn" class="btn-secondary" type="button">登录记录</button>
                     <button id="signout-btn" class="btn-secondary" type="button">退出</button>
                 </div>
 
@@ -66,6 +67,8 @@
                     <option value="title_asc">标题 A-Z</option>
                 </select>
                 <div id="note-count" class="note-count" aria-live="polite"></div>
+                <div id="online-indicator" class="note-count online-indicator" aria-live="polite"></div>
+                <div id="login-indicator" class="note-count login-indicator hidden" aria-live="polite"></div>
             </div>
         </section>
 
@@ -200,7 +203,28 @@
             </div>
         </div>
 
-        <div id="image-viewer" class="modal-overlay hidden image-viewer-overlay" role="dialog" aria-modal="true" aria-label="View image">
+        
+
+        
+        
+        <div id="login-history-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="login-history-title">
+            <div class="modal-content glass-panel">
+                <div class="modal-header">
+                    <h2 id="login-history-title">登录记录</h2>
+                    <button id="close-login-history-btn" class="btn-icon" type="button" aria-label="关闭">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div id="login-history-list" class="login-history-list"></div>
+                    <div id="login-history-empty" class="empty-state hidden">
+                        <div class="empty-icon" aria-hidden="true">&#x1F4DC;</div>
+                        <h2>暂无登录记录</h2>
+                        <p>下次登录后会自动记录 IP 与地点。</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+<div id="image-viewer" class="modal-overlay hidden image-viewer-overlay" role="dialog" aria-modal="true" aria-label="View image">
             <div class="image-viewer-content">
                 <button id="close-image-viewer-btn" class="btn-icon image-viewer-close" type="button" aria-label="Close">&times;</button>
                 <img id="viewer-image" src="" alt="View image" draggable="false">

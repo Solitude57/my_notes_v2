@@ -179,6 +179,28 @@ h1 {
     white-space: nowrap;
 }
 
+.online-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.online-indicator::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(0, 206, 201, 0.9);
+    box-shadow: 0 0 0 3px rgba(0, 206, 201, 0.14);
+    display: inline-block;
+}
+
+.login-indicator {
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* --- Buttons --- */
 .btn-primary {
     background: var(--primary);
@@ -330,6 +352,11 @@ h1 {
 }
 
 .note-date {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.note-author {
     font-size: 0.8rem;
     color: var(--text-muted);
 }
@@ -838,6 +865,53 @@ h1 {
     border: 1px solid rgba(255,255,255,0.12);
     background: rgba(255,255,255,0.05);
     color: var(--text-muted);
+}
+
+
+/* --- Login history --- */
+.login-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.login-history-item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: var(--radius-md);
+    background: rgba(255,255,255,0.03);
+}
+
+.login-history-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+}
+
+.login-history-ip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+    font-weight: 800;
+    color: var(--text-main);
+    font-size: 0.95rem;
+}
+
+.login-history-location {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.login-history-time {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    white-space: nowrap;
 }
 
 /* --- Toggle group in modal --- */

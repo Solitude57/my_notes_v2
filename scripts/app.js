@@ -83,6 +83,34 @@ function formatDateTime(value) {
     });
 }
 
+async function fetchIpLocation() {
+    const timeoutMs = 4500;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    try {
+        const resp = await fetch('https://ipapi.co/json/', {
+            headers: { Accept: 'application/json' },
+            signal: controller?.signal
+        });
+
+        if (!resp.ok) throw new Error(`ipapi failed: ${resp.status}`);
+        const data = await resp.json();
+
+        const ip = normalizeString(data?.ip);
+        const parts = [data?.country_name, data?.region, data?.city]
+            .map((value) => normalizeString(value))
+            .filter(Boolean);
+
+        return { ip, location: parts.join(' ') };
+    } catch (err) {
+        console.warn('IP lookup failed', err);
+        return { ip: '', location: '' };
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 function readFileAsDataUrl(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -180,6 +208,10 @@ class NotesApp {
         this.viewerPinch = { active: false, startDistance: 0, startScale: VIEWER_MIN_SCALE };
         this.bodyOverflowBeforeViewer = '';
 
+        this.onlineChannel = null;
+        this.presenceKey = null;
+
+
 
         this.cacheDom();
         this.bindEvents();
@@ -191,6 +223,8 @@ class NotesApp {
         this.emptyStateTemplate = document.getElementById('empty-state-template');
         this.noResultsTemplate = document.getElementById('no-results-template');
         this.noteCount = document.getElementById('note-count');
+        this.onlineIndicator = document.getElementById('online-indicator');
+        this.loginIndicator = document.getElementById('login-indicator');
 
         this.searchInput = document.getElementById('search-input');
         this.clearSearchBtn = document.getElementById('clear-search-btn');
@@ -211,6 +245,7 @@ class NotesApp {
         this.userName = document.getElementById('user-name');
         this.profileBtn = document.getElementById('profile-btn');
         this.signoutBtn = document.getElementById('signout-btn');
+        this.loginHistoryBtn = document.getElementById('login-history-btn');
 
         this.openLoginBtn = document.getElementById('open-login-btn');
         this.openRegisterBtn = document.getElementById('open-register-btn');
@@ -236,6 +271,11 @@ class NotesApp {
         this.uploadPlaceholder = document.querySelector('.upload-placeholder');
 
         this.toastContainer = document.getElementById('toast-container');
+
+        this.loginHistoryModal = document.getElementById('login-history-modal');
+        this.closeLoginHistoryBtn = document.getElementById('close-login-history-btn');
+        this.loginHistoryList = document.getElementById('login-history-list');
+        this.loginHistoryEmpty = document.getElementById('login-history-empty');
 
         this.imageViewer = document.getElementById('image-viewer');
         this.viewerImage = document.getElementById('viewer-image');
@@ -309,6 +349,20 @@ class NotesApp {
         this.profileBtn.addEventListener('click', () => this.updateDisplayName());
         this.signoutBtn.addEventListener('click', () => this.signOut());
 
+        if (this.loginHistoryBtn) {
+            this.loginHistoryBtn.addEventListener('click', () => this.openLoginHistoryModal());
+        }
+
+        if (this.closeLoginHistoryBtn) {
+            this.closeLoginHistoryBtn.addEventListener('click', () => this.closeLoginHistoryModal());
+        }
+
+        if (this.loginHistoryModal) {
+            this.loginHistoryModal.addEventListener('click', (e) => {
+                if (e.target === this.loginHistoryModal) this.closeLoginHistoryModal();
+            });
+        }
+
         this.openLoginBtn.addEventListener('click', () => this.openAuthModal('login'));
         this.openRegisterBtn.addEventListener('click', () => this.openAuthModal('register'));
 
@@ -367,6 +421,7 @@ class NotesApp {
 
                 if (!this.modal.classList.contains('hidden')) this.closeNoteModal();
                 if (!this.authModal.classList.contains('hidden')) this.closeAuthModal();
+                if (this.loginHistoryModal && !this.loginHistoryModal.classList.contains('hidden')) this.closeLoginHistoryModal();
             }
 
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !this.modal.classList.contains('hidden')) {
@@ -479,6 +534,28 @@ class NotesApp {
 
         if (loggedIn) {
             this.userName.textContent = getDisplayNameFromUser(this.user);
+            this.syncProfile();
+
+            if (this.loginIndicator) {
+                this.loginIndicator.classList.remove('hidden');
+            }
+        } else if (this.loginIndicator) {
+            this.loginIndicator.textContent = '';
+            this.loginIndicator.classList.add('hidden');
+        }
+
+        if (!loggedIn) {
+            this.closeLoginHistoryModal();
+        }
+
+        this.initPresence();
+
+        if (loggedIn) {
+            if (event === 'SIGNED_IN') {
+                this.recordLoginHistory();
+            } else {
+                this.loadLatestLoginInfo();
+            }
         }
 
         const currentUserId = this.user?.id ?? null;
@@ -748,7 +825,277 @@ class NotesApp {
 
         this.user = data.user;
         this.userName.textContent = getDisplayNameFromUser(this.user);
+        await this.syncProfile();
         this.showToast('昵称已更新', 'success');
+    }
+
+
+    async syncProfile() {
+        if (!this.user) return;
+        if (!isSupabaseConfigured()) return;
+
+        const displayName = getDisplayNameFromUser(this.user);
+
+        try {
+            const { error } = await this.supabase
+                .from('profiles')
+                .upsert({ id: this.user.id, display_name: displayName }, { onConflict: 'id' });
+
+            if (error) {
+                console.warn('profiles upsert failed', error);
+            }
+        } catch (err) {
+            console.warn('profiles upsert failed', err);
+        }
+    }
+
+    async attachAuthorsToNotes(notes) {
+        if (!Array.isArray(notes) || notes.length === 0) return;
+        if (!isSupabaseConfigured()) return;
+
+        const ownerIds = Array.from(new Set(notes.map((n) => n?.owner_id).filter(Boolean)));
+        if (ownerIds.length === 0) return;
+
+        try {
+            const { data, error } = await this.supabase.from('profiles').select('id, display_name').in('id', ownerIds);
+
+            if (error) {
+                console.warn('profiles select failed', error);
+                return;
+            }
+
+            const byId = new Map();
+            (data || []).forEach((profile) => {
+                byId.set(profile.id, normalizeString(profile.display_name));
+            });
+
+            notes.forEach((note) => {
+                const name = byId.get(note.owner_id);
+                note.author_display_name = name || '';
+            });
+        } catch (err) {
+            console.warn('profiles select failed', err);
+        }
+    }
+
+
+    getAnonPresenceKey() {
+        const storageKey = 'inspire-notes:anon-presence-key';
+
+        try {
+            const existing = normalizeString(localStorage.getItem(storageKey));
+            if (existing) return existing;
+
+            const next =
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                    ? crypto.randomUUID()
+                    : `${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
+
+            localStorage.setItem(storageKey, next);
+            return next;
+        } catch {
+            return `${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
+        }
+    }
+
+    getPresenceKey() {
+        if (this.user) return `user:${this.user.id}`;
+        return `anon:${this.getAnonPresenceKey()}`;
+    }
+
+    updateOnlineIndicator(count) {
+        if (!this.onlineIndicator) return;
+
+        const value = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+        this.onlineIndicator.textContent = `在线：${value}`;
+    }
+
+    async initPresence() {
+        if (!this.onlineIndicator) return;
+
+        if (!isSupabaseConfigured()) {
+            this.updateOnlineIndicator(0);
+            return;
+        }
+
+        const key = this.getPresenceKey();
+
+        if (this.presenceKey === key && this.onlineChannel) {
+            const state = this.onlineChannel.presenceState();
+            this.updateOnlineIndicator(Object.keys(state).length);
+            return;
+        }
+
+        this.presenceKey = key;
+
+        if (this.onlineChannel) {
+            try {
+                await this.onlineChannel.unsubscribe();
+            } catch {}
+            this.onlineChannel = null;
+        }
+
+        const channel = this.supabase.channel('online-users', {
+            config: {
+                presence: { key }
+            }
+        });
+
+        const update = () => {
+            const state = channel.presenceState();
+            this.updateOnlineIndicator(Object.keys(state).length);
+        };
+
+        channel.on('presence', { event: 'sync' }, update);
+        channel.on('presence', { event: 'join' }, update);
+        channel.on('presence', { event: 'leave' }, update);
+
+        channel.subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+                channel.track({ online_at: new Date().toISOString() });
+            }
+        });
+
+        this.onlineChannel = channel;
+        update();
+    }
+
+    setLoginIndicatorLoading() {
+        if (!this.loginIndicator) return;
+        this.loginIndicator.textContent = `登录信息获取中...`;
+    }
+
+    renderLoginIndicator(info) {
+        if (!this.loginIndicator) return;
+
+        const ip = normalizeString(info?.ip) || '-';
+        const location = normalizeString(info?.location) || '-';
+        this.loginIndicator.textContent = `IP: ${ip} · 地点: ${location}`;
+    }
+
+    async loadLatestLoginInfo() {
+        if (!this.user) return;
+        if (!isSupabaseConfigured()) return;
+
+        try {
+            const { data, error } = await this.supabase
+                .from('login_history')
+                .select('ip, location, created_at')
+                .order('created_at', { ascending: false })
+                .limit(1);
+
+            if (error) {
+                console.warn('login_history select failed', error);
+                return;
+            }
+
+            const row = Array.isArray(data) && data.length ? data[0] : null;
+            this.renderLoginIndicator(row);
+        } catch (err) {
+            console.warn('login_history select failed', err);
+        }
+    }
+
+    async recordLoginHistory() {
+        if (!this.user) return;
+        if (!isSupabaseConfigured()) return;
+
+        this.setLoginIndicatorLoading();
+
+        const { ip, location } = await fetchIpLocation();
+        const payload = {
+            user_id: this.user.id,
+            ip: ip || null,
+            location: location || null,
+            user_agent: normalizeString(navigator.userAgent)
+        };
+
+        try {
+            const { data, error } = await this.supabase
+                .from('login_history')
+                .insert([payload])
+                .select('ip, location, created_at')
+                .single();
+
+            if (error) {
+                console.warn('login_history insert failed', error);
+                this.renderLoginIndicator({ ip, location });
+                return;
+            }
+
+            this.renderLoginIndicator(data || { ip, location });
+        } catch (err) {
+            console.warn('login_history insert failed', err);
+            this.renderLoginIndicator({ ip, location });
+        }
+    }
+
+    openLoginHistoryModal() {
+        if (!this.user) {
+            this.openAuthModal('login');
+            this.showToast(`请先登录后再查看记录`, 'info');
+            return;
+        }
+
+        if (!this.loginHistoryModal) return;
+
+        this.loginHistoryModal.classList.remove('hidden');
+        this.loadLoginHistory();
+    }
+
+    closeLoginHistoryModal() {
+        this.loginHistoryModal?.classList.add('hidden');
+    }
+
+    async loadLoginHistory() {
+        if (!this.user) return;
+        if (!this.loginHistoryList || !this.loginHistoryEmpty) return;
+        if (!isSupabaseConfigured()) return;
+
+        this.loginHistoryList.innerHTML = '';
+        this.loginHistoryEmpty.classList.add('hidden');
+
+        try {
+            const { data, error } = await this.supabase
+                .from('login_history')
+                .select('id, ip, location, created_at, user_agent')
+                .order('created_at', { ascending: false })
+                .limit(50);
+
+            if (error) {
+                console.warn('login_history list failed', error);
+                this.showToast(error.message, 'error');
+                return;
+            }
+
+            const rows = Array.isArray(data) ? data : [];
+            if (rows.length === 0) {
+                this.loginHistoryEmpty.classList.remove('hidden');
+                return;
+            }
+
+            rows.forEach((row) => {
+                const item = document.createElement('div');
+                item.className = 'login-history-item';
+
+                const ip = escapeHtml(normalizeString(row.ip) || '-');
+                const location = escapeHtml(normalizeString(row.location) || '-');
+                const time = escapeHtml(formatDateTime(row.created_at));
+                const ua = escapeHtml(normalizeString(row.user_agent));
+
+                item.innerHTML = `
+                    <div class="login-history-main">
+                        <div class="login-history-ip">${ip}</div>
+                        <div class="login-history-location" title="${ua}">${location}</div>
+                    </div>
+                    <div class="login-history-time">${time}</div>
+                `;
+
+                this.loginHistoryList.appendChild(item);
+            });
+        } catch (err) {
+            console.warn('login_history list failed', err);
+        }
     }
 
     async refresh() {
@@ -800,6 +1147,10 @@ class NotesApp {
         }
 
         this.notes = Array.isArray(data) ? data : [];
+
+        if (!isMy) {
+            await this.attachAuthorsToNotes(this.notes);
+        }
     }
 
     getVisibleNotes() {
@@ -886,6 +1237,12 @@ class NotesApp {
             const pinIcon = owned && note.pinned ? '<span class="pin-indicator" aria-label="置顶">&#x1F4CC;</span>' : '';
             const publicBadge = note.is_public ? '<span class="pill" title="公开">公开</span>' : '';
 
+            const authorName = normalizeString(note.author_display_name);
+            const authorHtml =
+                this.viewMode === 'public'
+                    ? `<span class="note-author" title="\u4f5c\u8005">\u4f5c\u8005\uff1a${escapeHtml(authorName || '\u7528\u6237')}</span>`
+                    : '';
+
             const actionsHtml = owned
                 ? `<div class="note-actions">
                         <button class="pin-btn" type="button" aria-label="置顶/取消置顶" title="置顶/取消置顶">&#x1F4CC;</button>
@@ -900,6 +1257,7 @@ class NotesApp {
                         <div class="note-sub">
                             ${publicBadge}
                             <span class="note-date">${escapeHtml(formatDateTime(note.updated_at || note.created_at))}</span>
+                            ${authorHtml}
                         </div>
                     </div>
                     ${actionsHtml}
